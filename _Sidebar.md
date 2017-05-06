@@ -1,1 +1,1 @@
-[Actors](actors.md)
+[Actors](Actors)

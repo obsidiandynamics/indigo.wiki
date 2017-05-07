@@ -13,9 +13,72 @@ If the above doesn't make sense yet, don't worry. Just think of an actor as bein
 # Defining an Actor
 Indigo provides two functionally equivalent but stylistically different means of defining actors. One approach is through classical interface inheritance, the other - using Java 8 lambdas. 
 
-
 ## The `Actor` interface
-The first approach is through interface inheritance, by implementing the `com.obsidiandynamics.indigo.Actor` interface.
+The first approach is through interface inheritance, by implementing the `com.obsidiandynamics.indigo.Actor` interface. This interface (shown below) has one mandatory method `act()` that must be implemented.
+
+```java
+@FunctionalInterface
+public interface Actor {
+  default void activated(Activation a) {}
+  
+  default void passivated(Activation a) {}
+  
+  void act(Activation a, Message m);
+}
+```
+
+For the time, ignore the `activated()` and `passivated()` methods. We'll come to them later, when discussing activations and actor life-cycles.
+
+For the remainder of this chapter we'll focus on a single contrived example - a simple concurrent adder. The adder keeps a running sum of all numbers given to it and provides a simple query mechanism for retrieving the sum. All of the code for this chapter is in the `indigo/examples` module, within the package `com.obsidiandynamics.indigo.adder`.
+
+> **Note:** This is among the most basic examples of asynchronous parallelism - collecting aggregate metrics across a number of process, such as the total number of requests processed by a server. Ideally, one would want to measure events by instrumenting the underlying processes in the least intrusive manner - without blocking these processes or otherwise imposing any sort of performance penalty.
+
+The first step in defining an actor is to plan out its public API - the means by which other actors or external entities will issue commands and send queries to our actor. In the case of an adder the matter is simple; we need one command to add a number to the current sum and a query to retrieve the current sum. We'll define the public message contract separately to the actor, in a class called `AdderContract`.
+
+> **Note:** Defining a message contract separately to the actor implementation is akin to separating an interface from the implementation, and has a positive effect on [coupling](<https://en.wikipedia.org/wiki/Coupling_(computer_programming)>). While this is not strictly necessary, doing so will allow you to vary the actor's implementation without impacting the consumer, providing contract compatibility is retained.
+
+```java
+package com.obsidiandynamics.indigo.adder;
+
+/**
+ *  The public message contract for the adder actor.
+ */
+public final class AdderContract {
+  public static final String ROLE = "adder";
+  
+  /** This class is just a container for others; it doesn't require instantiation. */
+  private AdderContract() {}
+  
+  /** Sent to the actor when adding a value. */
+  public static final class Add {
+    private int value;
+
+    public Add(int value) {
+      this.value = value;
+    }
+
+    int getValue() {
+      return value;
+    }
+  }
+  
+  /** Sent to the actor when requesting the current sum. */
+  public static final class Get {}
+  
+  /** Response sent by the actor containing the current sum. */
+  public static final class GetResponse {
+    private int sum;
+
+    GetResponse(int sum) {
+      this.sum = sum;
+    }
+
+    public int getSum() {
+      return sum;
+    }
+  }
+}
+```
 
 ## The approach to take
 Neither of the above approaches to defining actors superior to the other, but is probably more applicable depending on the use case. Consider using the `Actor` interface when -
@@ -32,3 +95,8 @@ Conversely, use lambdas when -
 * When you require the power and flexibility of lambdas, such as functional composition, or in any other case where there may be a strong preference towards functional programming.
 
 To touch on the last point, the lambda actor APIs don't preclude one from packaging the lambdas in a dedicated class, along with a state object (in the stateful scenario). If taking this path, it's best to include a factory method for assembling the actor, delegating to `StatefulLambdaActor.Builder` or `StatelessLambdaActor.Builder` as appropriate.
+
+m.switchBody()
+.when(Add.class).then(b -> sum += b.getValue())
+.when(Get.class).then(b -> a.reply(m).tell(new GetResponse(sum)))
+.elseFault();

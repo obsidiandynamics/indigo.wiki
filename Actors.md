@@ -1,4 +1,4 @@
-# For the Uninitiated
+# Concept
 Actors are similar to objects on the OO world, but with one notable difference. A traditional object is completely passive; it is characterised by state and behaviour, but is acted upon by an external entity (code residing in another object) and from within the execution context (thread) of the caller. An actor, on the other hand, is able to enact its own behaviour using an execution context that is distinct from that of the caller's. An actor is invoked by passing it a message, which will be queued in the actor's mailbox and processed in the order they were enqueued. This leaves the caller free to continue processing, or to wait for the actor's response, if one is warranted.
 
 Thus, an actor appears as somewhat of a cross between an object and a thread, as it possesses traits of both. Crucially, processing within an actor always takes place within a single thread of execution (although not necessarily the same thread each time), preserving the [happens-before relationship](https://docs.oracle.com/javase/specs/jls/se8/html/jls-17.html#jls-17.4.5) with respect to each successive message processed. So one could also say that an actor is also a reminiscent of a `synchronized` block.
@@ -24,7 +24,7 @@ public interface Actor {
 }
 ```
 
-For the time, ignore the `activated()` and `passivated()` methods. We'll come to them later, when discussing activations and actor life-cycles.
+For the time being, ignore the `activated()` and `passivated()` methods. We'll get to them later, when discussing activations and actor life-cycles.
 
 For the remainder of this chapter we'll focus on a single contrived example - a simple concurrent adder. The adder keeps a running sum of all numbers given to it and provides a simple query mechanism for retrieving the sum. All of the code for this chapter is in the `indigo/examples` module, within the package `com.obsidiandynamics.indigo.adder`.
 
@@ -75,7 +75,7 @@ public final class AdderContract {
 }
 ```
 
-Let's digest the above, starting with the `ROLE` constant. Each actor must have a role, which is a free-form string. The string itself is unimportant, only as long as it's unique and the same role that is used to define the actor is also used when invoking it. Placing the role into the public contract is nothing but a useful means of canonicalising it.
+Let's digest the above, starting with the `ROLE` constant. Each actor must have a role to address it by, which is a free-form string. The string itself is unimportant, only as long as it's unique and the same role that is used to define the actor is also used when addressing it. Placing the role into the public contract is nothing but a useful means of canonicalising it.
 
 Next, we'll need a message to add a number to the sum - `AdderContract.Add` - a simple POJO that encapsulates an addend, being the sole parameter to the sum function.
 
@@ -100,13 +100,15 @@ public final class AdderActor implements Actor {
 }
 ```
 
-That's it. The entire actor implementation (sans the package declaration and imports) is less than a dozen lines. Let's dissect it, not that there is a lot to it.
+That's it. The entire actor implementation (sans the package declaration and imports) is barely a dozen lines. Let's dissect it, not that there is a lot to it.
 
 An adder is stateful - it has to keep track of the current sum - hence the `sum` attribute.
 
-The `act()` method is where the actor's behaviour is defined. It takes two parameters - an `Activation` object that links the actor with the rest of the actor system and a `Message` instance. A `Message` has a body, a sender and a recipient. Actors don't have multiple methods like ordinary classes; instead, they behave differently depending on the type of message passed to them. To be exact, when we say the 'type of message', we are actually referring to the type of the underlying body.
+The `act()` method is where the actor's behaviour is defined. It takes two parameters - an `Activation` object that links the actor with the rest of the actor system and a `Message` instance. A `Message` has a `body`, a `from` sender and a `to` recipient. (Other attributes exist in a message, but we can gloss over them for now.) Only the `to` attribute is required; the `from` and `body` attributes may be `null`.
 
-The easiest way to switch on the body type in Indigo is to use `Message.select()`. Use `when(Class<B>)` create a branch for a class type of interest and `then(Consumer<B>)` to handle a message body of the complying type. The `when()` method is like an `if` or an `else if` block, making the `otherwise()` method equivalent to an `else`.
+Actors don't have multiple methods like ordinary classes; instead, they behave differently depending on the type of message passed to them. To be exact, when we say the 'type of message', we are actually referring to the type of the underlying body.
+
+The easiest way to switch on the body type in Indigo is to use `Message.select()`. Use `when(Class<B>)` create a branch for a class type of interest and `then(Consumer<B>)` to handle a message body of the complying type. The `when()` method is like an `if` or an `else if` block, making the `otherwise()` method equivalent to an `else`. The `select()` API also has a `whenNull(Runnable)` method (omitted from our example), useful when a `null` message body is a valid input to the actor.
 
 So effectively, our actor is saying:
 
@@ -114,14 +116,118 @@ So effectively, our actor is saying:
 * If I get a `Get` message, I'll respond to the originator with the current sum, packing it into a `GetResponse` object;
 * Otherwise, if I don't understand the request, I'll raise a fault.
 
+A reply is formed with the aid of the `Activation.reply(Message)` method, passing the response body as the parameter to the `tell()` chained method. There are two variations of this method - `tell(Object)` to respond with a message body and a parameterless `tell()` to respond with a `null` body.
+
 The last point, while not strictly mandatory, is a messaging best-practice. As message type safety isn't enforced by the compiler, there is no way of being certain that a message will get handled. If a strange message type was received, the actor should assume that this isn't the intended behaviour as actors shouldn't be throwing random messages at one another to see what sticks. So raising a fault is almost always the sensible thing to do.
 
 > **Note:** We didn't use the `volatile` keyword or an `AtomicInteger` to model our state, or guard access to the state in `synchronized` block or a `Lock` implementation. In fact, there are no traces of the standard Java concurrency control primitives in our actor code. Yet it copes with multiple concurrent consumers and scales effortlessly.
 
+Now that the actor's ready, it should be tested. Using JUnit 4.x we've whipped up a quick test.
 
+```java
+public class AdderTest {
+  @Test
+  public void testInterfaceActor() throws InterruptedException {
+    ActorSystem.create()
+    .on(AdderContract.ROLE).cue(AdderActor::new)
+    .ingress(AdderTest::addAndVerify)
+    .shutdown();
+  }
+ 
+  private static void addAndVerify(Activation a) {
+    for (int i = 1; i <= 10; i++) {
+      a.to(ActorRef.of(AdderContract.ROLE)).tell(new AdderContract.Add(i));
+    }
+    
+    a.to(ActorRef.of(AdderContract.ROLE))
+    .ask(new AdderContract.Get())
+    .onResponse(r -> assertEquals(55, r.<AdderContract.GetResponse>body().getSum()));
+  }
+}
+```
 
-## The approach to take
-Neither of the above approaches to defining actors superior to the other, but is probably more applicable depending on the use case. Consider using the `Actor` interface when -
+The first step in our `testInterfaceActor` test method is to create an actor system and to register the actor implementation. Using the `on(String)` method, we specify the role of the upcoming actor, then follow with a call to `cue(Supplier<Actor>)`, giving it a factory for instantiating our actor.
+
+> **Note:** We don't just give the actor system a pre-instantiated actor instance as, unlike most other actor framework, actors in Indigo are 'virtual' - spawned dynamically in response to demand. Even though our `AdderActor` will effectively be a singleton, the actual creation and disposal of the actor will be managed by the framework.
+
+Once the actor is registered, we need to exercise the sum function and assert the outcome. But first we must touch on **The First Rule** of an actor system: all interactions with actors _must_ occur from within the actor system. This sounds like a Catch 22, and if there weren't any exceptions then indeed this would be the case. Fortunately there are exceptions - two of them, to be precise. We'll touch on one for now - the _ingress_.
+
+The ingress is an implementation of the [agent pattern](https://clojure.org/reference/agents) that passes actual behaviour within a message - any behaviour that can be defined by a function taking a single `Activation` parameter. Once delivered to an ingress actor, the code is executed as if it were an actor itself, responding to an artificial stimulus. Sounds complicated? Just think of an ingress as a _portal_ into the actor system; anything defined within the ingress is masqueraded as an actor, 'teleported' into and run from within the actor system. Typically there are several ingress actors in an actor system, the default being the number of processor cores available to the JVM. So referring back to the portal metaphor, there are several concurrent portals available to run your code from within an actor system.
+
+It's crucial that interactions with actors happen from within the actor system, using Indigo's internal thread scheduler, which brings us to **The Second Rule** of an actor systems - actors should never be accessed directly (from other actors or from the outside), but only through message passing. Failing to observe either of the rules will lead to corruption of the actor state and breaking of the one-message-at-a-time semantics of the `act()` method.
+
+In our example, we've ingressed the `addAndVerify` function. It features a simple loop that sends integers 1..10 wrapped in `AdderContract.Add` to a singleton actor with the opaque address `ActorRef.of(AdderContract.ROLE)`. Sending an unsolicited message is done by calling the `to()` method of the `Activation` instance, followed by `tell()`, remembering that an `Activation` is the bridge between a single actor and the rest of the actor system. The term _unsolicited_ means that the message isn't expected by the target actor. This isn't always the case.
+
+> **Note:** How can we tell that the adder is a singleton? Because an actor can be uniquely identified by a composition of its `role` and its `key`, as multiple actors for a given role may exist. This would be done with the dual-parameter `ActorRef.of(String role, String key)` method. But when an actor is identified solely by its role with the single-parameter `ActorRef.of(String role)` method, as in our example, this implies by convention that the actor is a singleton. We say _by convention_ as this isn't enforced by the framework. One could, in theory, message a singleton actor and also message keyed actors with the same role. There may be legitimate reasons for doing so, much like you can mix a singleton object with non-singletons of a same type in Java.
+
+At this point we need to verify the sum to complete our test. So we send another unsolicited message to the adder, this time using the `ask()` method, passing an instance of `AdderContract.Get`, followed by the `onResponse()` method, passing it a callback function, to be invoked when the adder responds to our query. The callback is a simple `Consumer<Message>`. In our test, the callback uses the JUnit `assertEquals` method to compare the sum carried within the response body to the expected value. Note, the response is a considered a _solicited_ message, as it is sent in response to a prior request.
+
+The last part of our test is a call to `shutdown()`. This method has a dual purpose. It drains the actor system of any pending messages and terminates it. This includes any messages that may have been enqueued via the ingress and any responses that were solicited. If you want to drain the actor system _without_ terminating it, simply call `drain()`. If we choose not to drain the actor system, we would face great difficulty in ensuring that the messages got to the adder and in asserting the resulting sum. One could put the main thread to sleep or, better still, use [Awaitility](https://github.com/awaitility/awaitility), but draining is more elegant and more efficient.
+
+A slight detour; given the asynchronous nature of actors, how do know that the sum is 55 when we ask for it. Given that the `tell()` method only enqueues the message on the adder's mailbox, by the time the loop in first half of `addAndVerify` completes, there is no guarantee that the adder has received any of the messages, let alone processed and summed them all to yield the expected sum. The sum will be 55 eventually, but when? Yet the test passes; the sum is indeed as expected. That's because the query message enqueued with `ask()` also occupies the same mailbox and is ordered in strict sequence - a partial ordering with respect to the sending actor. By the time the query arrives at the adder's doorstep, it would have processed all prior summations.
+
+## Lambda actors
+Now that we have a solid understanding of actor basics and have built out first counting actor using interface inheritance, let's do the same with lambdas.
+
+A `StatelessLambdaActor` is used for side effect-free processing of messages - the simplest case of message processing. Conversely, a `StatefulLambdaActor` maintains a mutable state object, supplying it to the `act` lambda on each message. Behind the scenes, both actor types implement the `Actor` interface; the lambda actors are just a different way of assembling an actor. Let's reconsider our example in the context of a stateful lambda definition.
+
+Although this isn't mandated, for convenience a lambda actor is often defined inline, as per the test case below.
+
+```java
+public class AdderTest {
+  static class IntegerSum {
+    int sum;
+  }
+  
+  @Test
+  public void testLambdaActor_longForm() throws InterruptedException {
+    ActorSystem.create()
+    .on(AdderContract.ROLE)
+    .cue(StatefulLambdaActor.<IntegerSum>builder()
+         .activated(a -> CompletableFuture.completedFuture(new IntegerSum()))
+         .act((a, m, s) -> 
+           m.select()
+           .when(Add.class).then(b -> s.sum += b.getValue())
+           .when(Get.class).then(b -> a.reply(m).tell(new GetResponse(s.sum)))
+           .otherwise(a::messageFault)
+         ))
+    .ingress(AdderTest::addAndVerify)
+    .shutdown();
+  }
+
+  // rest of the class
+}
+```
+
+The first step is to define a state object `IntegerSum` - a capsule for holding the current state information of an actor. Like an actor, it is instantiated on demand by the framework.
+
+Where we would normally provide an actor factory in `cue()`, we'll do so using the builder pattern exposed by the `StatefulLambdaActor`. The first thing you'll notice is that the actor is parametrised with a single generic type - the type of the state object. The builder takes three lambdas:
+
+* `activated(Function<Activation, CompletableFuture<S>>)`: invoked when the actor is brought into existence, allowing the actor to initialise its state. A stateful actor would either start from a clean slate, or attempt to load its state from some persistent store (such as a database). The return type is a `CompletableFuture`, as the actor might have to carry out some asynchronous operations before returning a populated state object - such as querying a database and awaiting a response. Until the actor returns its state - either with `completedFuture()` or through an asynchronous assignment to the future object, it will not be handed any messages for processing.
+* `act(TriConsumer<Activation, Message, S>)`: the main body of the actor, defining how the actor should behave when processing a message. This is similar to the `act()` method of an interface-derived actor, only it takes an additional parameter - the actor's state. The lambda is free to mutate the state.
+* `passivated(BiConsumer<Activation, S>)`: invoked when the actor is about to be purged from existence, giving it an opportunity to clean up after itself and, most importantly, persist its state to stable storage. As we aren't using persistent actors in the present example, we don't need to pass in this lambda.
+
+As you can see in the example above, the inline definition of the `act` lambda is almost identical to what we did earlier with the interface-derived actor. The only difference is that it operates on the state object `s`.
+
+### Short form
+Lambda actors offer a succinct way of assembling an actor from its constituent parts using a builder pattern, but the `ActorSystem` API offers a slightly more simplified syntax for dealing with transient (non-persistent) actors, bypassing the need for the builder. This usage is illustrated in the snippet below (the rest of the class is unchanged).
+
+```java
+ActorSystem.create()
+.on(AdderContract.ROLE).cue(IntegerSum::new, (a, m, s) ->
+  m.select()
+  .when(Add.class).then(b -> s.sum += b.getValue())
+  .when(Get.class).then(b -> a.reply(m).tell(new GetResponse(s.sum)))
+  .otherwise(a::messageFault)
+)
+.ingress(AdderTest::addAndVerify)
+.shutdown();
+```
+
+This time we've assembled the actor using an overloaded `cue(Supplier<S> state, TriConsumer<Activation, Message, S>)` method, where `S` is an implicit generic type corresponding to the type of the state object. The activation lambda has been simplified - rather than returning a `CompletableFuture`, it simply returns the object factory - the no-arg constructor of `IntegerState`. Happy days!
+
+## Lambdas vs interfaces - the approach to take
+Neither of the above approaches to defining actors is superior to the other, but could be more suitable depending on the use case. Consider using the `Actor` interface when -
 
 * The actor definition is quite complex, such that it likely warrants its own class. And while one could still place pure functions into a dedicated class as static methods, and reference these from the lambda actor, a class with instance methods and attributes is arguably a more natural fit.
 * The actor is subject to multiple reuse within, or export outside of the project where it was defined. Packaging the actor up as class, preferably with a factory method, is more convenient than sharing multiple functions.
@@ -134,9 +240,25 @@ Conversely, use lambdas when -
 * Where it is useful to see multiple actor definitions together in the same class. This typically happens when two or more actors collectively solve a specific problem, such that the logic is split among each of the actors' definitions. Perhaps this used to be a larger actor that was subsequently partitioned to extract more fine-grained parallelism.
 * When you require the power and flexibility of lambdas, such as functional composition, or in any other case where there may be a strong preference towards functional programming.
 
+### The best of both worlds
 To touch on the last point, the lambda actor APIs don't preclude one from packaging the lambdas in a dedicated class, along with a state object (in the stateful scenario). If taking this path, it's best to include a factory method for assembling the actor, delegating to `StatefulLambdaActor.Builder` or `StatelessLambdaActor.Builder` as appropriate.
 
-m.switchBody()
-.when(Add.class).then(b -> sum += b.getValue())
-.when(Get.class).then(b -> a.reply(m).tell(new GetResponse(sum)))
-.elseFault();
+# Summary
+
+Plan out the actor's public message contract before settling on the implementation.
+
+The `Actor` interface is the cornerstone of all actor implementations (including lambda actors). It has two optional methods - `activated()` and `passivated()` - used for handling life-cycle events - initialising state, loading the actor from stable storage, persisting the actor, cleaning up, and even signalling to other actors that might care. An `Actor` also has a single mandatory `act()` method, which defines the actor behaviour with respect to the messages it receives.
+
+Use `Message.select()` to cleanly branch the actor's behaviour depending on the message (body) type. If the branches become large, break them out into separate methods. Get in the habit of including an `otherwise(a::messageFault)` - ring the church bells when facing unexpected messages.
+
+To avoid breaking the actor system beyond recovery, all interactions with actors must follow two fundamental rules:
+
+* **The First Rule** states that all interactions must occur from within the actor system. Any external (non-actor) code wishing to send and receive messages must be run from an ingress block.
+* **The Second Rule** forbids all direct interactions with actor objects - all interactions with actors must be through message passing.
+
+An `ActorRef` is an opaque reference to an actor, consisting of a mandatory `role` and an optional `key`. By convention, an actor addressed only by a role is known as a _singleton_.
+
+When functional programming is on the agenda, for virtually unrestricted power and flexibility use the builder pattern of `StatefulLambdaActor` and `StatelessLambdaActor` to assemble a working actor from its constituent parts. The actor definition can appear inline (with the `ActorSystem` definition) or be packaged into a separate class for ease of distribution.
+
+The short form lambda actor API is useful for assembling transient actors inline, with no builder boilerplate. It's somewhat less flexible and isn't intended to replace the builder, but works well in simple cases.
+

@@ -251,7 +251,7 @@ The `Actor` interface is the cornerstone of all actor implementations (including
 
 Use `Message.select()` to cleanly branch the actor's behaviour depending on the message (body) type. If the branches become large, break them out into separate methods. Get in the habit of including an `otherwise(a::messageFault)` - ring the church bells when facing unexpected messages.
 
-To avoid breaking the actor system beyond recovery, all interactions with actors must follow two fundamental rules:
+To avoid wreaking havoc on the actor system, all interactions with actors must follow two fundamental rules:
 
 * **The First Rule** states that all interactions must occur from within the actor system. Any external (non-actor) code wishing to send and receive messages must be run from an ingress block.
 * **The Second Rule** forbids all direct interactions with actor objects - all interactions with actors must be through message passing.
@@ -262,3 +262,4 @@ When functional programming is on the agenda, for virtually unrestricted power a
 
 The short form lambda actor API is useful for assembling transient actors inline, with no builder boilerplate. It's somewhat less flexible and isn't intended to replace the builder, but works well in simple cases.
 
+Use `shutdown()` to drain the 

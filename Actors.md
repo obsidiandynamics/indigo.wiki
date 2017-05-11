@@ -1,5 +1,5 @@
 # Concept
-Actors are similar to objects on the OO world, but with one notable difference. A traditional object is completely passive; it is characterised by state and behaviour, but is acted upon by an external entity (code residing in another object) and from within the execution context (thread) of the caller. An actor, on the other hand, is able to enact its own behaviour using an execution context that is distinct from that of the caller's. An actor is invoked by passing it a message, which will be queued in the actor's mailbox and processed in the order they were enqueued. This leaves the caller free to continue processing, or to wait for the actor's response, if one is warranted.
+Actors are similar to objects on the OO world, but with one notable difference. A traditional object is completely passive; it is characterised by state and behaviour, but is acted upon by an external entity (code residing in another object) and from within the execution context (thread) of the caller. An actor, on the other hand, is able to enact its own behaviour using an execution context that is distinct from that of the caller's. From this perspective, an actor is a special case of the [Active Object](https://en.wikipedia.org/wiki/Active_object) pattern. An actor is invoked by passing it a message, which will be queued in the actor's mailbox and processed in the order they were enqueued. This leaves the caller free to continue processing, or to wait for the actor's response, if one is warranted.
 
 Thus, an actor appears as somewhat of a cross between an object and a thread, as it possesses traits of both. Crucially, processing within an actor always takes place within a single thread of execution (although not necessarily the same thread each time), preserving the [happens-before relationship](https://docs.oracle.com/javase/specs/jls/se8/html/jls-17.html#jls-17.4.5) with respect to each successive message processed. So one could also say that an actor is also a reminiscent of a `synchronized` block.
 
@@ -154,9 +154,9 @@ Once the actor is registered, we need to exercise the sum function and assert th
 
 The ingress is an implementation of the [agent pattern](https://clojure.org/reference/agents) that passes actual behaviour within a message - any behaviour that can be defined by a function taking a single `Activation` parameter. Once delivered to an ingress actor, the code is executed as if it were an actor itself, responding to an artificial stimulus. Sounds complicated? Just think of an ingress as a _portal_ into the actor system; anything defined within the ingress is masqueraded as an actor, 'teleported' into and run from within the actor system. Typically there are several ingress actors in an actor system, the default being the number of processor cores available to the JVM. So referring back to the portal metaphor, there are several concurrent portals available to run your code from within an actor system.
 
-It's crucial that interactions with actors happen from within the actor system, using Indigo's internal thread scheduler, which brings us to **The Second Rule** of an actor systems - actors should never be accessed directly (from other actors or from the outside), but only through message passing. Failing to observe either of the rules will lead to corruption of the actor state and breaking of the one-message-at-a-time semantics of the `act()` method.
+It's crucial that interactions with actors happen from within the actor system, using Indigo's internal thread scheduler, which brings us to **The Second Rule** of an actor systems - actors should never be accessed directly (even from other actors), but only through message passing. Failing to observe either of the rules will lead to corruption of the actor state and breaking of the one-message-at-a-time semantics of the `act()` method.
 
-In our example, we've ingressed the `addAndVerify` function. It features a simple loop that sends integers 1..10 wrapped in `AdderContract.Add` to a singleton actor with the opaque address `ActorRef.of(AdderContract.ROLE)`. Sending an unsolicited message is done by calling the `to()` method of the `Activation` instance, followed by `tell()`, remembering that an `Activation` is the bridge between a single actor and the rest of the actor system. The term _unsolicited_ means that the message isn't expected by the target actor. This isn't always the case.
+In our example, we've ingressed the `addAndVerify` function. It features a simple loop that sends integers `1..10` wrapped in `AdderContract.Add` to a singleton actor with the opaque address `ActorRef.of(AdderContract.ROLE)`. Sending an unsolicited message is done by calling the `to()` method of the `Activation` instance, followed by `tell()`, remembering that an `Activation` is the bridge between a single actor and the rest of the actor system. The term _unsolicited_ means that the message isn't expected by the target actor. This isn't always the case.
 
 > **Note:** How can we tell that the adder is a singleton? Because an actor can be uniquely identified by a composition of its `role` and its `key`, as multiple actors for a given role may exist. This would be done with the dual-parameter `ActorRef.of(String role, String key)` method. But when an actor is identified solely by its role with the single-parameter `ActorRef.of(String role)` method, as in our example, this implies by convention that the actor is a singleton. We say _by convention_ as this isn't enforced by the framework. One could, in theory, message a singleton actor and also message keyed actors with the same role. There may be legitimate reasons for doing so, much like you can mix a singleton object with non-singletons of a same type in Java.
 
@@ -164,7 +164,31 @@ At this point we need to verify the sum to complete our test. So we send another
 
 The last part of our test is a call to `shutdown()`. This method has a dual purpose. It drains the actor system of any pending messages and terminates it. This includes any messages that may have been enqueued via the ingress and any responses that were solicited. If you want to drain the actor system _without_ terminating it, simply call `drain()`. If we choose not to drain the actor system, we would face great difficulty in ensuring that the messages got to the adder and in asserting the resulting sum. One could put the main thread to sleep or, better still, use [Awaitility](https://github.com/awaitility/awaitility), but draining is more elegant and more efficient.
 
-A slight detour; given the asynchronous nature of actors, how do know that the sum is 55 when we ask for it. Given that the `tell()` method only enqueues the message on the adder's mailbox, by the time the loop in first half of `addAndVerify` completes, there is no guarantee that the adder has received any of the messages, let alone processed and summed them all to yield the expected sum. The sum will be 55 eventually, but when? Yet the test passes; the sum is indeed as expected. That's because the query message enqueued with `ask()` also occupies the same mailbox and is ordered in strict sequence - a partial ordering with respect to the sending actor. By the time the query arrives at the adder's doorstep, it would have processed all prior summations.
+## Queueing and determinism
+A slight detour; given the asynchronous nature of actors, how do know that the sum is 55 when we ask for it. Given that the `tell()` method only enqueues the message on the adder's mailbox, by the time the loop in first half of `addAndVerify` completes, there is no guarantee that the adder has received any of the messages, let alone processed and summed them all to yield the expected sum. The sum will be 55 eventually, but when? Yet the test passes; the sum is indeed as expected. That's because the query message enqueued with `ask()` also occupies the same mailbox and is ordered in strict sequence - a partial ordering with respect to the sending actor - the ingress. And because the `Add` commands and the `Get` query were sent from the same ingress actor, by the time the query arrives at the adder's doorstep, it would have processed all prior summations.
+
+But what if we weren't using the same ingress. After all, the entire point is to enable concurrent and asynchronous programming. Let's rewrite the test to bombard the adder from multiple ingress points.
+
+```java
+final ActorSystem system = ActorSystem.create()
+.on(AdderContract.ROLE).cue(AdderActor::new);
+
+system.ingress().times(10).act((a, i) ->
+  a.to(ActorRef.of(AdderContract.ROLE)).tell(new AdderContract.Add(i + 1))
+);
+
+system.drain(0);
+
+system.ingress(a ->
+  a.to(ActorRef.of(AdderContract.ROLE))
+  .ask(new AdderContract.Get())
+  .onResponse(r -> assertEquals(55, r.<AdderContract.GetResponse>body().getSum()))
+);
+
+system.shutdown();
+```
+
+The `ingress().times(int).act(BiConsumer<Activation, Integer>)` pattern is a simple way of enqueuing multiple tasks for the ingress actor. (We could have just as easily used a `for` loop.). As we're no longer operating within the sanctity of a single ingress, we call the `drain(int)` method on the actor system, ensuring that all messages have been processed, before asserting the sum with a yet another ingress. The parameter to `drain` is the number of milliseconds to wait for the drain operation to complete, with `0` being the equivalent of 'forever'. The `drain` method returns the number of actors that still have at at least one message in their mailbox, or are waiting on at least one response message. By implication, when `drain(0)` returns, the return value will also be `0`.
 
 ## Lambda actors
 Now that we have a solid understanding of actor basics and have built out first counting actor using interface inheritance, let's do the same with lambdas.
@@ -244,22 +268,29 @@ Conversely, use lambdas when -
 To touch on the last point, the lambda actor APIs don't preclude one from packaging the lambdas in a dedicated class, along with a state object (in the stateful scenario). If taking this path, it's best to include a factory method for assembling the actor, delegating to `StatefulLambdaActor.Builder` or `StatelessLambdaActor.Builder` as appropriate.
 
 # Summary
+Actors are active objects that communicate through message passing. Each actor has a dedicated mailbox and processes messages sequentially in the order of their arrival. An actor may have local state, which isn't shared with others. By eliminating shared state and blocking, concurrent applications are easier to write and are less prone to deadlocks and race conditions.
 
-Plan out the actor's public message contract before settling on the implementation.
+Plan out the actor's public message contract before settling on the implementation. If you expect the actor to be invoked from outside of your project, consider packaging the message contract into a separate class, as you would with a regular interface.
 
-The `Actor` interface is the cornerstone of all actor implementations (including lambda actors). It has two optional methods - `activated()` and `passivated()` - used for handling life-cycle events - initialising state, loading the actor from stable storage, persisting the actor, cleaning up, and even signalling to other actors that might care. An `Actor` also has a single mandatory `act()` method, which defines the actor behaviour with respect to the messages it receives.
+The `Actor` interface is the cornerstone of all actor implementations, including lambda actors. It has two optional methods - `activated()` and `passivated()` - used for handling life-cycle events - initialising state, loading the actor from stable storage, persisting the actor, cleaning up, and even signalling to other actors that might care. An `Actor` also has a single mandatory `act()` method, which defines the actor behaviour with respect to the messages it receives.
 
-Use `Message.select()` to cleanly branch the actor's behaviour depending on the message (body) type. If the branches become large, break them out into separate methods. Get in the habit of including an `otherwise(a::messageFault)` - ring the church bells when facing unexpected messages.
+Use `Message.select()` to cleanly branch the actor's behaviour depending on the message (body) type. If the branches become large, break them out into separate methods. Get in the habit of including an `otherwise(a::messageFault)` to signal errors when facing unexpected messages.
 
 To avoid wreaking havoc on the actor system, all interactions with actors must follow two fundamental rules:
 
 * **The First Rule** states that all interactions must occur from within the actor system. Any external (non-actor) code wishing to send and receive messages must be run from an ingress block.
 * **The Second Rule** forbids all direct interactions with actor objects - all interactions with actors must be through message passing.
 
+> **Note:** There's a somewhat less important third rule as well, as we'll discover in the next chapter.
+
 An `ActorRef` is an opaque reference to an actor, consisting of a mandatory `role` and an optional `key`. By convention, an actor addressed only by a role is known as a _singleton_.
 
-When functional programming is on the agenda, for virtually unrestricted power and flexibility use the builder pattern of `StatefulLambdaActor` and `StatelessLambdaActor` to assemble a working actor from its constituent parts. The actor definition can appear inline (with the `ActorSystem` definition) or be packaged into a separate class for ease of distribution.
+When functional programming is on the agenda, for virtually unrestricted power and flexibility use the builder pattern of `StatefulLambdaActor` and `StatelessLambdaActor` to assemble a working actor from its constituent parts. The actor definition can appear inline (with the `ActorSystem` definition) or packaged into a separate class for ease of distribution.
 
 The short form lambda actor API is useful for assembling transient actors inline, with no builder boilerplate. It's somewhat less flexible and isn't intended to replace the builder, but works well in simple cases.
 
-Use `shutdown()` to drain the 
+Use `drain()` to await all pending messages that are yet to be processed within the actor system. Use `shutdown()` to perform both a `drain` and to terminate the actor system.
+
+<div style="text-align: right">
+  <a href="Activation">Next: Activation</a>
+</div>

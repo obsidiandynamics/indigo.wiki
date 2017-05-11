@@ -1,5 +1,3 @@
-**Contents**
-
-[Actors](Actors)
-
-[Activation](Activation)
+### Contents
+* [Actors](Actors)
+* [Activation](Activation)

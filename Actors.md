@@ -291,6 +291,6 @@ The short form lambda actor API is useful for assembling transient actors inline
 
 Use `drain()` to await all pending messages that are yet to be processed within the actor system. Use `shutdown()` to perform both a `drain` and to terminate the actor system.
 
-<div style="text-align: right">
+<div align="right">
   <a href="Activation">Next: Activation</a>
 </div>
